@@ -18,7 +18,7 @@ prevent rebinding, not writes to their tensors. Mutable tensor metadata follows
 the upload/graph contract; Python must not change it after native handoff.
 """
 
-__all__ = ["create_model_tree"]
+__all__ = ["create_model_tree", "Lightning5MConfig"]
 
 
 def __getattr__(name):
@@ -27,4 +27,8 @@ def __getattr__(name):
         from .model import create_model_tree
 
         return create_model_tree
+    if name == "Lightning5MConfig":
+        from .lightning_5m import Lightning5MConfig
+
+        return Lightning5MConfig
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

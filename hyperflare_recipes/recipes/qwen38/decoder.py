@@ -522,7 +522,7 @@ class PreparedDecoder:
                  gdn_records=None, gdn_in_place: bool = False, runtime=None, barrier_runtime=None, vocabulary_runtime=None,
                  result_runtime=None, qsa_gather_runtime=None, qsa_shard_mode: str | None = None,
                  coordinator=None, sampling_workspace=None, scoring=None, sample: bool = True,
-                 lookahead_inputs=None):
+                 lookahead_inputs=None, lightning_5m=None):
         from hyperflare_recipes.components.embedding import PreparedEmbedding
         from hyperflare_recipes.components.linear import UnquantizedProjection
         from hyperflare_recipes.components.recurrent import DeltaMetadata
@@ -532,6 +532,10 @@ class PreparedDecoder:
         from .hyperconnection import PreparedHyperconnection
         from .moe import PreparedQwenMoe
         from .ple import PreparedPLE
+
+        if lightning_5m is not None:
+            lightning_5m.validate()
+        self.lightning_5m = lightning_5m if (lightning_5m is not None and lightning_5m.enabled) else None
 
         if not sample and (state.mode != "prefill" or verification or scoring is not None):
             raise ValueError("non-sampling decoders require unverified, unscored prefill state")
