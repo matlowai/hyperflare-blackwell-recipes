@@ -13,6 +13,7 @@ import triton.language as tl
 from b12x.attention import dsa_indexer
 from b12x.attention.qsa import write_fp8_block128_kv
 from b12x.preparation import (
+    CompileJob,
     MemoryRequirements,
     PreparationSession,
     PreparedCall,
@@ -73,6 +74,69 @@ _FP8_KV_WRITE_CONTRACT = make_fixed_contract(
 class _FP8KVWriteState:
     def __init__(self, programs) -> None:
         self.__b12x_programs__ = tuple(programs)
+
+
+def _parse_torch_dtype(name: str) -> torch.dtype:
+    key = name.removeprefix("torch.")
+    dtype = getattr(torch, key, None)
+    if not isinstance(dtype, torch.dtype):
+        raise ValueError(f"unsupported dtype string: {name!r}")
+    return dtype
+
+
+def compile_fp8_kv_write(query_payload: dict[str, object], ordinal: int):
+    """CompileJob entrypoint declaring and pre-compiling b12x's FP8 block-128 KV writer."""
+    q = _FP8KVWriteQuery(**dict(query_payload))
+    key_dtype = _parse_torch_dtype(q.key_dtype)
+    slots_dtype = _parse_torch_dtype(q.slots_dtype)
+    k_meta = torch.empty_strided(
+        (1, q.kv_heads, q.head_dim),
+        (q.key_tok_stride, q.key_head_stride, 1),
+        dtype=key_dtype,
+        device="meta",
+    )
+    v_meta = torch.empty_strided(
+        (1, q.kv_heads, q.head_dim),
+        (q.value_tok_stride, q.value_head_stride, 1),
+        dtype=key_dtype,
+        device="meta",
+    )
+    kc_meta = torch.empty_strided(
+        (1, PAGE_TOKENS, q.kv_heads, q.head_dim),
+        (q.kc_page_stride, q.kc_tok_stride, q.kc_head_stride, 1),
+        dtype=torch.float8_e4m3fn,
+        device="meta",
+    )
+    vc_meta = torch.empty_strided(
+        (1, PAGE_TOKENS, q.kv_heads, q.head_dim),
+        (q.vc_page_stride, q.vc_tok_stride, q.vc_head_stride, 1),
+        dtype=torch.float8_e4m3fn,
+        device="meta",
+    )
+    ks_meta = torch.empty_strided(
+        (1, PAGE_TOKENS, q.kv_heads, q.head_dim // 128),
+        (q.ks_page_stride, q.ks_tok_stride, q.ks_head_stride, 1),
+        dtype=torch.float32,
+        device="meta",
+    )
+    vs_meta = torch.empty_strided(
+        (1, PAGE_TOKENS, q.kv_heads, q.head_dim // 128),
+        (q.vs_page_stride, q.vs_tok_stride, q.vs_head_stride, 1),
+        dtype=torch.float32,
+        device="meta",
+    )
+    slots_meta = torch.empty((1,), dtype=slots_dtype, device="meta")
+    with torch.cuda.device(ordinal), compile_only_launches() as programs:
+        write_fp8_block128_kv(
+            k_meta,
+            v_meta,
+            kc_meta,
+            vc_meta,
+            ks_meta,
+            vs_meta,
+            slots_meta,
+        )
+    return _FP8KVWriteState(programs)
 
 
 @triton.jit
@@ -815,7 +879,13 @@ class PreparedSparseMQA:
             fp8_kv_plan = custom_plan(
                 contract=_FP8_KV_WRITE_CONTRACT,
                 query=fp8_query,
-                compile_jobs=lambda _q, _d: (),
+                compile_jobs=lambda _q, _d: (
+                    CompileJob.create(
+                        "hyperflare_recipes.recipes.mistral5.attention:compile_fp8_kv_write",
+                        _FP8_KV_WRITE_CONTRACT.encode_query(fp8_query),
+                        CompileJob.DEVICE_ORDINAL,
+                    ),
+                ),
                 memory_requirements=lambda _t, _d: MemoryRequirements(),
                 materialize=_materialize_fp8_kv,
                 device=self.device,
